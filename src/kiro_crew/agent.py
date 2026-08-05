@@ -44,6 +44,9 @@ from kiro_crew.agent_files import (
 from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_AGENT_FILENAME
 from kiro_crew.agent_files import KNOWLEDGE_AGENT_FILENAME as _KNOWLEDGE_AGENT_FILENAME
 from kiro_crew.agent_files import LITE_AGENT_FILENAME as _LITE_AGENT_FILENAME
+from kiro_crew.agent_files import (
+    REQUIRED_KIRO_AGENT_FILES,
+)
 from kiro_crew.agent_files import RESEARCH_AGENT_FILENAME as _RESEARCH_AGENT_FILENAME
 from kiro_crew.browser.setup import converge_playwright_servers
 from kiro_crew.config import config_dir
@@ -118,6 +121,31 @@ def kiro_agents_dir_path() -> Path:
     has set it; otherwise resolves live via :func:`kiro_agents_dir`.
     """
     return KIRO_AGENTS_DIR if KIRO_AGENTS_DIR is not None else kiro_agents_dir()
+
+
+def missing_required_agent_specs() -> list[str]:
+    """Return the :data:`REQUIRED_KIRO_AGENT_FILES` absent from the agents dir.
+
+    A post-install verification, not a duplicate of the install: an empty result
+    is the only proof that ``rebuild_agent_config`` actually left usable specs on
+    disk. Raising is NOT enough on its own, because two non-raising paths also
+    end with no spec written:
+
+    * ``rebuild_agent_config`` mkdirs the agents directory as its first act, so a
+      failure anywhere after that leaves a created-but-EMPTY directory — which
+      reads as "installed" to anything that only checks the directory.
+    * it also RETURNS EARLY when :func:`_decline_shared_agent_home` refuses to
+      rewrite a shared agent home. Correct on a machine that already has specs
+      (it protects the real install's MCP servers); fatal on one that does not,
+      where there is nothing to fall back to.
+
+    Checking the filesystem covers both, plus a spec deleted after install. The
+    cost of NOT checking is that the first symptom is kiro-cli answering every
+    ``session/set_mode`` with "Mode '<name>' not found" — one failed turn at a
+    time, with nothing pointing at the install as the cause.
+    """
+    agents_dir = kiro_agents_dir_path()
+    return [name for name in REQUIRED_KIRO_AGENT_FILES if not (agents_dir / name).is_file()]
 
 
 # AGENT_FILENAME imported from agent_files (single source of truth).
