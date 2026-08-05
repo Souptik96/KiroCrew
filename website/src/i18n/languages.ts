@@ -1,10 +1,16 @@
 /**
  * Supported UI languages — the single source of truth.
  *
- * Adding a language is a DATA change, not a code change — exactly three edits:
+ * Adding a language is a DATA change, not a code change — four edits:
  *   1. add `src/i18n/locales/<code>.json` (same key set as `en.json`)
  *   2. add one entry here
  *   3. register the catalog in `src/i18n/index.ts` `CATALOGS`
+ *   4. add the code to `_RESTORABLE_UI_LANGUAGES` in `src/kiro_crew/context.py`
+ *
+ * The fourth lives in the backend because the agent is told the configured tag
+ * too, and it must not be told about a language this install cannot render (see
+ * #1130). `test/test_ui_language_catalog_parity.py` parses this list and fails
+ * naming whichever side is missing the code, so the two cannot drift silently.
  *
  * No component changes, and no test changes: `catalogParity.test.ts` derives its
  * cases from this list and reads catalogs from the runtime `CATALOGS` map, so a

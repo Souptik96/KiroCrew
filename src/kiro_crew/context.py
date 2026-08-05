@@ -804,9 +804,44 @@ def _build_user_profile_section(cfg: "KiroCrewConfig") -> str:
 #: tag-shaped is dropped rather than pasted into the system prompt.
 _UI_LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$")
 
+#: The tags a PERSISTED ``dashboard.language`` may actually resolve to, mirroring
+#: the frontend's ``isRestorableLanguage()`` (``website/src/i18n/languages.ts``)
+#: for a production build: registered in ``SUPPORTED_LANGUAGES`` and not
+#: ``devOnly``. Equal to the frontend's ``DETECTABLE_CODES``.
+#:
+#: Shape alone is not enough here, and that is the whole of :issue:`1130`. The
+#: writer's validator documents the opposite conclusion — "an
+#: unrecognised-but-well-formed tag is safe because the SPA's
+#: ``resolveLanguage()`` falls back to browser detection for any code it has no
+#: catalog for" (``dashboard/handlers/core.py``). That is true of the SPA and
+#: false of this module: ``resolveLanguage()`` gates a stored choice on
+#: ``isRestorableLanguage()`` and falls back when it fails, but the block below
+#: forwarded the raw tag regardless. A catalog-less ``ja`` therefore rendered
+#: English chrome around Japanese tool-call purposes, and those purposes persist
+#: in session history, so the mismatch outlived a switch back to a shipped
+#: language. Membership is checked where the tag is resolved so the agent and
+#: the chrome answer the same question.
+#:
+#: EXACT membership, deliberately: for a *stored* value the SPA's
+#: ``isRestorableLanguage()`` is ``SUPPORTED_CODES.includes(code)``. The loose
+#: primary-subtag matching in ``detect.ts`` (``zh-Hans`` → ``zh-CN``) applies
+#: only to BROWSER tags inside ``detectBrowserLanguage()``. Mirroring the loose
+#: rule here would reintroduce the bug in a new form: a stored ``zh-TW`` would
+#: inject ``zh-TW`` while the SPA, finding it unrestorable, renders whatever the
+#: browser asked for.
+#:
+#: Kept in sync by ``test/test_ui_language_catalog_parity.py``, which parses
+#: ``SUPPORTED_LANGUAGES`` out of the frontend source and fails naming the gap —
+#: the same guard ``test_artifact_import_parity.py`` puts on ``_EXT_KIND_MAP``.
+#: A silently drifting copy is what the comments cited above warn against; a
+#: copy that cannot drift without failing CI is this repository's usual answer.
+_RESTORABLE_UI_LANGUAGES = frozenset(
+    {"en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "it"}
+)
+
 
 def ui_language_tag(cfg: "KiroCrewConfig") -> str:
-    """Return ``dashboard.language`` as a validated BCP-47 tag, or ``""``.
+    """Return ``dashboard.language`` as a shipped BCP-47 tag, or ``""``.
 
     Public because the UI language now steers more than the session-context block
     below: the dashboard's auto-titler asks a background model for a session name
@@ -815,16 +850,26 @@ def ui_language_tag(cfg: "KiroCrewConfig") -> str:
     value (see ``_UI_LANGUAGE_TAG_RE`` for why the shape is re-checked here even
     though the writer validates it).
 
-    ``""`` means "the backend does not know" — either nothing was chosen (the
-    "follow the browser" sentinel, resolved in the SPA's ``resolveLanguage()``)
-    or the stored value is not tag-shaped. Callers must treat it as unknown
-    rather than as English.
+    ``""`` means "the backend does not know" — nothing was chosen (the "follow
+    the browser" sentinel, resolved in the SPA's ``resolveLanguage()``), the
+    stored value is not tag-shaped, or it is shaped like a tag but names no
+    shipped catalog. Callers must treat it as unknown rather than as English.
+
+    That last case is :issue:`1130`. A shape-valid, catalog-less tag is not a
+    language this install can render, so the SPA's ``resolveLanguage()`` ignores
+    it and falls back — and a caller told otherwise would steer the model into a
+    language the surrounding chrome is not in. Returning ``""`` for it makes the
+    agent agree with the interface instead, and is the same answer the Auto
+    sentinel gets, because both mean the same thing: the backend cannot name the
+    rendered language. See ``_RESTORABLE_UI_LANGUAGES``.
     """
     lang = cfg.dashboard.language
     if not isinstance(lang, str):
         return ""
     lang = lang.strip()
     if not lang or not _UI_LANGUAGE_TAG_RE.match(lang):
+        return ""
+    if lang not in _RESTORABLE_UI_LANGUAGES:
         return ""
     return lang
 
@@ -846,10 +891,12 @@ def _build_ui_language_section(cfg: "KiroCrewConfig") -> str:
     the moment the user pastes an English stack trace. An explicit preference
     should win over inference, so we hand the model the configured tag.
 
-    Returns "" when ``dashboard.language`` is empty, which is the "follow the
-    browser" sentinel: the resolution happens in the SPA's ``resolveLanguage()``
-    and the backend genuinely does not know the answer, so there is nothing
-    truthful to inject. Installs that never picked a language therefore see
+    Returns "" when ``ui_language_tag()`` cannot name the rendered language —
+    either ``dashboard.language`` is empty, the "follow the browser" sentinel
+    whose resolution happens in the SPA's ``resolveLanguage()``, or it names no
+    shipped catalog and so the SPA falls back to detection as well. In both cases
+    the backend genuinely does not know the answer, so there is nothing truthful
+    to inject. Installs that never picked a language therefore see
     byte-identical context.
 
     The raw BCP-47 tag is injected rather than a display name on purpose: the
@@ -859,7 +906,8 @@ def _build_ui_language_section(cfg: "KiroCrewConfig") -> str:
     silently degrade to the tag for anything missing from it anyway).
 
     Raw does not mean unchecked: the value is dropped unless it is genuinely a
-    ``str`` and tag-shaped (``_UI_LANGUAGE_TAG_RE``), so neither a malformed
+    ``str``, tag-shaped (``_UI_LANGUAGE_TAG_RE``) and a language this install
+    ships a catalog for (``_RESTORABLE_UI_LANGUAGES``), so neither a malformed
     config nor a stubbed one can paste arbitrary text into the system prompt or
     raise from a prompt builder — this runs on the session-start path, where an
     exception costs the whole turn.

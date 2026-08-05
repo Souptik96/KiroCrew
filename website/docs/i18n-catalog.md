@@ -49,16 +49,31 @@ and unmirrored directional icons, so an RTL catalog would render correct text in
 visibly wrong shell. Adding one needs `dir="rtl"` plus a logical-property
 conversion (`ps-*`/`pe-*`, `start-*`/`end-*`) first, not just a catalog.
 
-Adding a language is a **data change**: three edits, no component or test changes.
+Adding a language is a **data change**: four edits, no component or test changes.
 
 1. `locales/<tag>.json`, with the same key set as `en.json` plus `en.manual.json`.
 2. One entry in `SUPPORTED_LANGUAGES` (`src/i18n/languages.ts`).
 3. One line in `CATALOGS` (`src/i18n/index.ts`).
+4. One entry in `_RESTORABLE_UI_LANGUAGES` (`src/kiro_crew/context.py`), so the
+   agent is told about the language too.
+
+The fourth edit is the odd one out and worth the sentence it costs. Everything
+the SPA needs is data; the backend needs the set as well because it injects the
+configured tag into the agent's context, and shape alone cannot decide whether a
+stored tag names a language this install can render. Forwarding an unrenderable
+tag produced English chrome around foreign-language tool-call purposes, persisted
+in session history (#1130). Leaving the backend ignorant of a newly shipped
+language is the same defect pointing the other way: the dashboard renders it while
+purposes revert to the conversation's language.
+`test/test_ui_language_catalog_parity.py` parses `SUPPORTED_LANGUAGES` out of this
+tree and fails naming whichever side is missing the code, so a half-added language
+cannot ship quietly — but CI naming the gap is a slower teacher than this list
+being right.
 
 The parity tests generate their cases from `SUPPORTED_LANGUAGES` and read catalogs
 from the runtime `CATALOGS` map, so a new language automatically gets its
 key-parity, placeholder-preservation, and no-empty-value coverage. Miss one of the
-three edits and CI fails naming the gap; it cannot silently ship as English. There
+four edits and CI fails naming the gap; it cannot silently ship as English. There
 is **no allowlist**, so every language lands in the same commit. That is what makes
 each new language add marginal cost to every subsequent i18n change.
 

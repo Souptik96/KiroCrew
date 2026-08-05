@@ -14,7 +14,11 @@ import json
 from unittest.mock import MagicMock
 
 from kiro_crew.config.loader import config_path
-from kiro_crew.context import ContextBuilder, _build_ui_language_section
+from kiro_crew.context import (
+    _RESTORABLE_UI_LANGUAGES,
+    ContextBuilder,
+    _build_ui_language_section,
+)
 from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
@@ -101,13 +105,74 @@ class TestUiLanguageSection:
         assert ctx.index("[RUNTIME]") < ctx.index("[UI LANGUAGE]")
         assert ctx.index("[UI LANGUAGE]") < ctx.index("[WORKSPACE IDENTITY]")
 
-    def test_unshipped_but_wellformed_tag_passes_through(self, tmp_path):
-        """The backend validates shape, not membership in the frontend's
-        shipped list (see _LANGUAGE_TAG_RE) — so an unknown tag must not be
-        dropped here either."""
-        _seed_language("ja")
+    def test_unshipped_but_wellformed_tag_is_dropped(self, tmp_path):
+        """A shape-valid tag with no shipped catalog must NOT reach the model.
+
+        This assertion is the inverse of what it used to be, deliberately.
+        Shape-only was a considered choice — the writer's validator still
+        documents it, so that adding a language stays a pure frontend data
+        change — and it rested on "an unrecognised-but-well-formed tag is safe
+        because the SPA's resolveLanguage() falls back to browser detection".
+        That holds for the chrome and fails here: the SPA fell back to English
+        while this block still forwarded `ja`, so tool-call purposes came back
+        Japanese inside an English interface, and persisted that way.
+
+        The tag is dropped rather than mapped to something shipped: the backend
+        cannot know what the browser would have detected, and Japanese is not a
+        language this install renders, so "" (the Auto answer) is the only
+        truthful one.
+        """
+        for unshipped in ("ja", "ko", "ar", "nl", "tr"):
+            _seed_language(unshipped)
+            ctx = _builder(tmp_path).build_session_context()
+            assert "[UI LANGUAGE]" not in ctx, f"{unshipped!r} leaked into context"
+
+    def test_every_shipped_language_is_injected(self, tmp_path):
+        """The gate must not cost a language the dashboard actually renders.
+
+        Derived from the backend set rather than a literal list here, so a
+        language added to both lists gains coverage automatically; the parity
+        test in test_ui_language_catalog_parity.py is what keeps that set honest
+        against the frontend.
+        """
+        for shipped in sorted(_RESTORABLE_UI_LANGUAGES):
+            _seed_language(shipped)
+            ctx = _builder(tmp_path).build_session_context()
+            assert f"[UI LANGUAGE] {shipped}" in ctx, f"{shipped!r} was dropped"
+
+    def test_regional_variant_of_shipped_language_is_dropped(self, tmp_path):
+        """Mirror `isRestorableLanguage`, which is EXACT for a stored value.
+
+        `detect.ts` does match loosely on the primary subtag — but only for
+        BROWSER tags inside `detectBrowserLanguage()`. A *persisted* choice goes
+        through `resolveLanguage()`, which requires exact membership and
+        otherwise falls back to detection. So `zh-TW` renders as whatever the
+        browser asked for, not as `zh-CN`, and injecting `zh-TW` here would put
+        the mismatch back: Traditional purposes inside a Simplified or English
+        interface. `en-GB` is the same case, one the frontend calls out by name.
+        """
+        for variant in ("zh-TW", "en-GB", "pt-BR", "zh-Hans-CN"):
+            _seed_language(variant)
+            ctx = _builder(tmp_path).build_session_context()
+            assert "[UI LANGUAGE]" not in ctx, f"{variant!r} leaked into context"
+
+    def test_pseudolocale_is_dropped(self, tmp_path):
+        """`en-XA` is registered so the primary-subtag match cannot collapse it
+        to `en`, but a stored dev-only code degrades to auto-detect in a shipped
+        build (`isRestorableLanguage`). Telling the model to write accented,
+        bracketed pseudo-English would be worse than telling it nothing."""
+        _seed_language("en-XA")
         ctx = _builder(tmp_path).build_session_context()
-        assert "[UI LANGUAGE] ja" in ctx
+        assert "[UI LANGUAGE]" not in ctx
+
+    def test_case_must_match_the_catalogue(self, tmp_path):
+        """`isSupportedLanguage` is a case-sensitive `includes`, so a stored
+        `zh-cn` is not restorable in the SPA either. Normalising here would make
+        the agent confident about a language the chrome fell back from."""
+        for wrong_case in ("ZH-CN", "zh-cn", "EN"):
+            _seed_language(wrong_case)
+            ctx = _builder(tmp_path).build_session_context()
+            assert "[UI LANGUAGE]" not in ctx, f"{wrong_case!r} leaked into context"
 
     def test_malformed_tag_is_dropped(self, tmp_path):
         """`PUT /api/config/theme` shape-validates, but it is not the only way a

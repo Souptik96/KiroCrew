@@ -824,6 +824,10 @@ languages exist" a pure frontend data change (`SUPPORTED_LANGUAGES` + one
 `locales/<tag>.json`) and never requires a backend edit to add one; a well-formed
 tag with no catalog falls back to detection client-side.
 
+That is the **write** path. What is *injected into the agent's context* is gated
+more tightly — on catalog membership, not shape — because the client-side
+fallback silently split the two apart. See "The tag reaches the agent, too" below.
+
 Shipped catalogs (ordered by global speaker count, which is also the picker
 order): `en`, `zh-CN`, `hi`, `es`, `fr`, `bn`, `pt`, `ru`, `de`, `it`. Right-to-left
 languages are deliberately **not** shipped yet: the catalogs would translate
@@ -860,11 +864,28 @@ depending on the call. `acp/_dispatch.py::extract_tool_purpose` (keys in
 matching one literal drops the purpose for the other half of the calls, and the
 concise pill silently falls back to the raw command line.
 
-Three properties are load-bearing:
+Four properties are load-bearing:
 
 - **`""` injects nothing.** Auto is resolved client-side by `detect.ts`; the
   backend does not know the outcome, so there is no truthful value to inject and
   un-configured installs keep byte-identical context.
+- **A tag with no shipped catalog injects nothing either**, for the same reason.
+  `resolveLanguage()` only honours a *stored* tag that passes
+  `isRestorableLanguage()` — exact membership in `SUPPORTED_LANGUAGES`, minus the
+  dev-only pseudolocale — and otherwise falls back to browser detection. While
+  the block forwarded any shape-valid tag, a catalog-less `ja` produced English
+  chrome around Japanese purposes, and those purposes persist in session history,
+  so the mismatch outlived a switch back to a shipped language. The set the
+  builder checks (`context.py::_RESTORABLE_UI_LANGUAGES`) is a deliberate backend
+  copy of the frontend catalogue, kept honest by
+  `test/test_ui_language_catalog_parity.py`, which parses `languages.ts` and fails
+  naming the gap. The cost is that shipping a language now needs that one-line
+  backend edit too; the alternative was an agent that confidently writes in a
+  language the interface is not rendering.
+  Note the matching is **exact**: `zh-TW` and `en-GB` are not restorable stored
+  values in the SPA either, so they inject nothing rather than resolving to
+  `zh-CN`/`en`. The primary-subtag fallback in `detect.ts` applies only to
+  *browser* tags.
 - **The raw tag is injected, not a display name.** A backend code→name table
   would be a second list to keep in sync with `SUPPORTED_LANGUAGES` and would
   degrade to the tag for anything missing from it regardless. Raw is not
