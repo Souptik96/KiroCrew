@@ -975,14 +975,36 @@ class DiscordDispatcher:
             )
             return
         key = self._session_key(user_id, thread_id)
-        was_linked = self.sessions.clear_mirror_link(key)
-        was_linked = (
-            self.sessions.clear_mirror_link(legacy_dashboard_mirror_key(key)) or was_linked
-        )
-        await self.client.send_message(
-            channel_id,
-            "✅ Unlinked." if was_linked else "This conversation wasn't linked.",
-        )
+        cleared_count = int(self.sessions.clear_mirror_link(key))
+        cleared_count += int(self.sessions.clear_mirror_link(legacy_dashboard_mirror_key(key)))
+        # Location-value sweep: the key-addressed clears above only reach rows
+        # spelled with the CURRENT session key, but the bindings that block a
+        # `!session` resume here are matched by location value — a mirror row
+        # stranded under a rotated DM generation, or a dashboard session
+        # mirroring into this conversation, occupies the location while being
+        # unreachable by any spelling of *key*. Unlink means "nothing mirrors
+        # into this conversation": clear every binding that targets it, so ✅
+        # is only reported when the conversation is actually free.
+        swept = self.sessions.clear_mirror_links_at(ChannelLink("discord", channel_id=channel_id))
+        if swept:
+            # The sweep can drop a binding OWNED by a dashboard slot; its link
+            # chip is projected at push time, so nudge the dashboard the same
+            # way every other binding mutation does — and leave a trace, since
+            # this is a cross-session write triggered from the channel.
+            logger.info(
+                "discord: !unlink swept %d mirror binding(s) at this conversation: %s",
+                len(swept),
+                ", ".join(swept),
+            )
+            self._session_resume._push_slots()
+        cleared_count += len(swept)
+        if cleared_count > 1:
+            reply = f"✅ Unlinked ({cleared_count} bindings)."
+        elif cleared_count == 1:
+            reply = "✅ Unlinked."
+        else:
+            reply = "This conversation wasn't linked."
+        await self.client.send_message(channel_id, reply)
 
     def _live_dashboard_slot(self, session_key: str) -> Any | None:
         """The OPEN dashboard slot for *session_key*, or ``None``.

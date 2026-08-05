@@ -938,15 +938,38 @@ class TelegramDispatcher:
     async def _handle_unlink(self, route: tuple[str, str], chat_id: int) -> None:
         assert self.client is not None
         key = self._session_key(route)
-        was_linked = self.sessions.clear_mirror_link(key)
-        was_linked = (
-            self.sessions.clear_mirror_link(legacy_dashboard_mirror_key(key)) or was_linked
+        cleared_count = int(self.sessions.clear_mirror_link(key))
+        cleared_count += int(self.sessions.clear_mirror_link(legacy_dashboard_mirror_key(key)))
+        # Location-value sweep: key-addressed clears only reach rows spelled
+        # with the CURRENT session key, but a mirror row stranded under a
+        # rotated DM generation, or a dashboard session mirroring into this
+        # conversation, still occupies the location. Unlink means "nothing
+        # mirrors into this conversation" — match the location exactly as
+        # _handle_link writes it (forum Topic included) and clear every
+        # binding that targets it. (This dispatcher holds no dashboard state,
+        # so a cleared slot's link chip refreshes on the next slots push.)
+        topic = self._route_thread(route)
+        swept = self.sessions.clear_mirror_links_at(
+            ChannelLink(
+                "telegram",
+                channel_id=str(chat_id),
+                thread_id=(str(topic) if topic is not None else None),
+            )
         )
-        await self._reply(
-            chat_id,
-            "✅ Unlinked." if was_linked else "This conversation wasn't linked.",
-            thread=self._route_thread(route),
-        )
+        if swept:
+            logger.info(
+                "telegram: /unlink swept %d mirror binding(s) at this conversation: %s",
+                len(swept),
+                ", ".join(swept),
+            )
+        cleared_count += len(swept)
+        if cleared_count > 1:
+            reply = f"✅ Unlinked ({cleared_count} bindings)."
+        elif cleared_count == 1:
+            reply = "✅ Unlinked."
+        else:
+            reply = "This conversation wasn't linked."
+        await self._reply(chat_id, reply, thread=self._route_thread(route))
 
     def _persist_turn(
         self, session_key: str, user_text: str, reply_text: str, is_new: bool

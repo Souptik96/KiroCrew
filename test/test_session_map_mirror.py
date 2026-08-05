@@ -187,6 +187,74 @@ class TestClearMirrorLink:
         assert session_map.get_mirror_link("dashboard:chat-1") is None
 
 
+class TestClearMirrorLinksAt:
+    LINK = ChannelLink(channel_type="discord", channel_id="chan-1")
+
+    def test_clears_every_spelling_at_the_location(self, session_map):
+        # The stale-mirror shape: rows under key spellings the conversation no
+        # longer derives (rotated generation, pre-unification dashboard row)
+        # plus a dashboard session mirroring in — all at one location.
+        session_map.set_mirror_link("discord:agent:direct:u1", self.LINK)
+        session_map.set_mirror_link("dashboard:discord_agent_direct_u1", self.LINK)
+        session_map.set_mirror_link("dashboard:chat-3", self.LINK)
+        cleared = session_map.clear_mirror_links_at(self.LINK)
+        assert sorted(cleared) == [
+            "dashboard:chat-3",
+            "dashboard:discord_agent_direct_u1",
+            "discord:agent:direct:u1",
+        ]
+        assert session_map.find_mirror_sessions(self.LINK) == []
+
+    def test_returns_empty_when_location_free(self, session_map):
+        session_map.set_mirror_link("dashboard:chat-1", self.LINK)
+        other = ChannelLink(channel_type="discord", channel_id="chan-2")
+        assert session_map.clear_mirror_links_at(other) == []
+        assert session_map.get_mirror_link("dashboard:chat-1") == self.LINK
+
+    def test_no_save_when_location_free(self, session_map):
+        # An empty sweep must not touch disk — the common case is `!unlink`
+        # on an unlinked conversation.
+        with patch.object(session_map, "_save") as save:
+            assert session_map.clear_mirror_links_at(self.LINK) == []
+        save.assert_not_called()
+
+    def test_exact_location_match_includes_thread(self, session_map):
+        topic = ChannelLink(channel_type="telegram", channel_id="7", thread_id="42")
+        general = ChannelLink(channel_type="telegram", channel_id="7", thread_id=None)
+        session_map.set_mirror_link("dashboard:chat-1", topic)
+        assert session_map.clear_mirror_links_at(general) == []
+        assert session_map.clear_mirror_links_at(topic) == ["dashboard:chat-1"]
+
+    def test_clears_inbound_resume_binding_and_marker(self, session_map):
+        # Duplicate/corrupt inbound bindings are exactly what the inbound
+        # resolver refuses to pick from — the location sweep is the repair.
+        session_map.set_mirror_link("dashboard:chat-1", self.LINK, accepts_inbound=True)
+        assert session_map.clear_mirror_links_at(self.LINK) == ["dashboard:chat-1"]
+        assert session_map.mirror_accepts_inbound("dashboard:chat-1") is False
+        assert session_map.get_mirror_link("dashboard:chat-1") is None
+
+    def test_slack_bindings_are_out_of_scope(self, session_map):
+        session_map.set(
+            "dashboard:chat-1", "sid-abc"
+        )  # Slack link needs an entry to attach to
+        session_map.set_mirror_link(
+            "dashboard:chat-1",
+            ChannelLink(channel_type="slack", channel_id="C1", thread_id="ts-1"),
+        )
+        slack = ChannelLink(channel_type="slack", channel_id="C1", thread_id="ts-1")
+        assert session_map.clear_mirror_links_at(slack) == []
+        assert session_map.get_session_for_thread("ts-1") == "dashboard:chat-1"
+
+    def test_cleared_rows_survive_reload(self, session_map, tmp_path):
+        # The sweep must persist: a clear that only mutates memory would
+        # resurrect the stale binding on the next gateway start.
+        session_map.set_mirror_link("dashboard:chat-1", self.LINK)
+        session_map.clear_mirror_links_at(self.LINK)
+        with patch("kiro_crew.session_map.config_dir", return_value=tmp_path):
+            reloaded = SessionMap()
+        assert reloaded.find_mirror_sessions(self.LINK) == []
+
+
 class TestPrunePreservesMirror:
     def test_mirror_only_entry_survives_prune(self, tmp_path):
         with patch("kiro_crew.session_map.config_dir", return_value=tmp_path):
