@@ -65,7 +65,14 @@ _TRANSIENT_MARKERS = (
     "connectionreset",
     "dispatch failure",  # AWS SDK connector-level I/O failure (conn/DNS/TLS drop)
     "dispatchfailure",  # Rust DispatchFailure variant (unspaced)
-    "is unavailable on bedrock",  # capacity/region rollout (formatted message)
+    # Model-unavailable (capacity / region rollout / retired id), matched
+    # against _format_acp_error's wording. Both phrasings are listed: the
+    # current one and the pre-2026-08 "on Bedrock" text, so a transcript or
+    # log line written by an older gateway still classifies. Any future
+    # rewording of that branch must add its marker here — see
+    # test_acp_client's coupling guard.
+    "is unavailable right now",
+    "is unavailable on bedrock",
     "transient error (http 5xx)",  # _format_acp_error's generic-5xx message
 )
 

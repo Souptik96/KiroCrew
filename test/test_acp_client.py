@@ -6446,10 +6446,14 @@ class TestFormatAcpError:
             ),
         }
         out = _format_acp_error(err)
-        assert "unavailable on Bedrock" in out
+        assert "is unavailable right now" in out
         assert "'opus'" in out
         assert "model picker" in out
-        assert "settings.json" in out
+        # The old copy pointed at ~/.claude/settings.json — a file KiroCrew does
+        # not own — and echoed the provider's "/model" advice, a kiro-cli TUI
+        # command that does nothing in the dashboard, Slack, or a cron.
+        assert "settings.json" not in out
+        assert "/model" not in out
         # Request id is preserved for support correlation.
         assert "3ce0318a-24d6-4b1a-a4a7-ee81f1a3991e" in out
         # Should not leak the raw dict prefix when we have a real rewrite.

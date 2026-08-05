@@ -811,12 +811,17 @@ def _format_acp_error(error: object) -> str:
         model_match = _RE_MODEL_UNAVAILABLE.search(data)
         if model_match:
             model = model_match.group(1)
+            # Guidance is deliberately KiroCrew-specific. The raw provider
+            # string tells the user to "use '/model'", which is a kiro-cli TUI
+            # command that does nothing in the dashboard, Slack, or a cron; the
+            # old text here pointed at ~/.claude/settings.json, which KiroCrew
+            # does not own either. The actionable surface is the model picker.
             formatted = (
-                f"Model '{model}' is unavailable on Bedrock right now (capacity "
-                f"throttle or region rollout). Try: (1) pick a different alias in "
-                f"the model picker, (2) edit ~/.claude/settings.json 'model' field "
-                f"to a different version (e.g. claude-opus-4-6-v1), or (3) wait a "
-                f"minute and retry."
+                f"Model '{model}' is unavailable right now — the provider "
+                f"rejected it. Either the model id is wrong (renamed, retired, or "
+                f"not enabled for your account) or the region is capacity "
+                f"throttled. Pick a different model in the model picker, or retry "
+                f"in a moment if this model worked before."
                 f"{req_id_suffix}"
             )
         elif _RE_THROTTLE_NAMED.search(haystack) or _RE_THROTTLE_GENERIC.search(haystack):

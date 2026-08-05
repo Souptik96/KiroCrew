@@ -14,7 +14,13 @@ from typing import Any
 from urllib.parse import parse_qsl, urlparse
 
 from kiro_crew import mcp_apps_render, model_registry, session_directive
-from kiro_crew.acp.client import AcpAuthRequired, AcpError, AcpProcessDied, _is_safe_oauth_url
+from kiro_crew.acp.client import (
+    AcpAuthRequired,
+    AcpError,
+    AcpProcessDied,
+    AcpPromptBusy,
+    _is_safe_oauth_url,
+)
 from kiro_crew.acp.types import (
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
@@ -5334,8 +5340,17 @@ async def _run_chat(
         # For both: reset the session and re-queue the message so auto-nudges
         # (and dashboard messages) get executed on a fresh provider instead of
         # surfacing a bare ❌ error card with no work done.
+        # Prompt-busy is matched STRUCTURALLY (the AcpPromptBusy subclass) with
+        # the string as a fallback. _format_acp_error rewrites the backend's
+        # "prompt already in progress" into friendly prose that no longer
+        # contains the marker, so a string-only check silently loses the
+        # reset-and-requeue path for every producer that formats before raising.
+        # The fallback still covers history-restored / unformatted messages.
         _retry_eligible = (
-            "already in progress" in _msg or "process exited" in _msg or "not running" in _msg
+            isinstance(exc, AcpPromptBusy)
+            or "already in progress" in _msg
+            or "process exited" in _msg
+            or "not running" in _msg
         )
         if _retry_eligible:
             logger.info(
