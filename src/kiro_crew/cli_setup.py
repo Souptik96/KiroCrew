@@ -314,6 +314,11 @@ def _setup(agent_only: bool = False, electron_only: bool = False, clean: bool = 
     except Exception as exc:
         print(f"  ⚠️  Conductor skill generation failed: {exc}")
 
+    # 2d. Offer the unconfined-exec opt-in on a host with no sandbox backend.
+    #     Runs BEFORE the agent-only early return: the servers this unblocks are
+    #     the ones install_agent() just wrote, so `--agent-only` needs it too.
+    _setup_sandbox_consent()
+
     if agent_only:
         print("\n👻 Done! Try: kirocrew gateway")
         return
@@ -585,6 +590,116 @@ def _setup_slash_command() -> None:
     cfg.setdefault("slack", {})["command"] = raw
     write_config_atomically(cfg_file, cfg)
     print(f"  ✅ Slash command: /{raw}\n")
+
+
+def _setup_sandbox_consent() -> None:
+    """Offer the unconfined-exec opt-in when this host has NO sandbox backend.
+
+    Fail-closed is the shipped posture: with no backend ``wrap_argv`` refuses
+    every agent subprocess, so a fresh install on such a host — any Windows host,
+    or a Linux kernel that refuses user namespaces — has no working MCP tooling
+    until an operator declares the opt-in. Leaving them to discover that from a
+    probe error is a bad first run, but defaulting the opt-in ON by platform
+    would delete a deny-by-default authorization and put nothing in its place:
+    an agent-selected repo's ``include.path`` reaches ``~/.aws/credentials``, and
+    a crafted ``.tex`` typesets a secret into a PDF.
+
+    So the wizard ASKS, and writes the key only on an explicit yes. That keeps
+    the decision operator-declared exactly as
+    ``docs/system-specs/modules/security.md`` requires while making it
+    discoverable instead of hidden behind a spawn failure.
+
+    Silent no-op when a backend exists (the Linux/macOS norm) or when the key is
+    already present in either state, so it never re-asks and is invisible to
+    everyone it does not apply to. Declining — including a non-interactive EOF,
+    which :func:`_input_or_skip` reports as ``None`` — leaves the config
+    untouched, so the effective default stays fail-closed.
+    """
+    from kiro_crew.sandbox import detect_backend
+
+    try:
+        backend = detect_backend()
+    except Exception as exc:  # pragma: no cover — defensive
+        print(f"  ⚠️  Could not probe for a sandbox backend: {exc}")
+        return
+    if backend != "none":
+        return
+
+    cfg_file = config_path()
+    cfg: dict = {}
+    if cfg_file.exists():
+        try:
+            loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"  ⚠️  Could not read {cfg_file}: {exc}")
+            return
+        # A top-level non-object (`[]`, `"x"`, `null`) is not something this step
+        # may repair: writing our own object over it would destroy whatever the
+        # operator meant, and `.get()` on it raises. Report and leave it alone —
+        # the effective default stays fail-closed either way.
+        if not isinstance(loaded, dict):
+            print(f"  ⚠️  {cfg_file} does not contain a JSON object; skipping.\n")
+            return
+        cfg = loaded
+    agent_cfg = cfg.get("agent")
+    if isinstance(agent_cfg, dict) and "sandbox_allow_unsandboxed_exec" in agent_cfg:
+        return
+
+    print("── Sandbox ──\n")
+    print("  This host offers no OS-level sandbox backend (Linux user namespaces")
+    print("  or macOS sandbox-exec), so Kiro Crew currently REFUSES to run agent")
+    print("  subprocesses at all — MCP servers, Dev Fleet and the Papyrus")
+    print("  compiler will report a sandbox error until you decide.")
+    print()
+    print("  Allowing them to run unconfined means an agent-driven subprocess can")
+    print("  read your home directory, including ~/.aws and ~/.ssh, with no OS")
+    print("  confinement. Kiro Crew still scrubs credential environment variables,")
+    print("  but it cannot stop a hostile repo or document from reading files.")
+    print()
+    answer = _input_or_skip("  Allow unsandboxed execution? [y/N]: ")
+    if not answer or answer.lower() not in ("y", "yes"):
+        print("  ⏭  Left fail-closed — MCP tooling stays disabled on this host.")
+        print("     To opt in later, set agent.sandbox_allow_unsandboxed_exec=true")
+        print(f"     in {cfg_file}\n")
+        return
+
+    if not isinstance(cfg.get("agent"), dict):
+        if "agent" in cfg:
+            print("  ⚠️  'agent' section is not an object; leaving config untouched.\n")
+            return
+        cfg["agent"] = {}
+
+    # Audit-or-deny, BEFORE the write: this persists an execution permission, so
+    # it belongs in the tamper-evident log next to the ``denied`` event
+    # ``wrap_argv`` emits when it refuses a spawn — otherwise the refusals are
+    # recorded and the grant that silences them is not. ``critical=True`` makes
+    # SEL write synchronously and re-raise on a filesystem failure, and the grant
+    # is refused rather than persisted unaudited. The documented manual
+    # ``config.json`` edit remains available; it is outside this wizard's control
+    # and is not a bypass this step introduces.
+    from kiro_crew.sel import sel
+
+    try:
+        sel().log_tool_invocation(
+            session_key="setup",
+            agent="system",
+            source="cli_setup._setup_sandbox_consent",
+            tool_name="sandbox_allow_unsandboxed_exec",
+            tool_kind="config",
+            outcome="allowed",
+            resources=str(cfg_file),
+            metadata={"reason": "operator_consent_at_setup", "probe_backend": backend},
+            critical=True,
+        )
+    except Exception as exc:
+        print(f"  ⚠️  Could not record the security audit event: {exc}")
+        print("     Refusing to grant unsandboxed execution unaudited —")
+        print("     left fail-closed. Fix the audit log, then re-run setup.\n")
+        return
+
+    cfg["agent"]["sandbox_allow_unsandboxed_exec"] = True
+    write_config_atomically(cfg_file, cfg)
+    print("  ✅ Recorded: agent.sandbox_allow_unsandboxed_exec = true\n")
 
 
 def _setup_timezone() -> None:
