@@ -86,6 +86,37 @@ def set_mode_params(session_id: str, agent: str) -> dict[str, Any]:
     return {"sessionId": session_id, "modeId": agent}
 
 
+def parse_session_modes(resp: dict[str, Any]) -> tuple[list[str], str]:
+    """Extract advertised mode ids + the current mode id from a ``session/new``
+    or ``session/load`` response.
+
+    kiro-cli returns ``modes: {currentModeId, availableModes: [{id, name,
+    description}, ...]}`` (parallel to the ``models`` payload). Older kiro-cli
+    builds and the offline fake backend omit ``modes`` entirely — this returns
+    ``([], "")`` in that case so a caller can distinguish "no modes advertised"
+    (attempt ``set_mode`` for backward compatibility) from "advertised, but the
+    requested agent is absent" (skip / self-heal instead of crashing).
+
+    Item id is read from ``id`` first, then ``modeId`` / ``value`` as fallbacks,
+    mirroring the defensive shape-reading in ``_normalize_models``. Never raises.
+    """
+    modes = resp.get("modes")
+    if not isinstance(modes, dict):
+        return [], ""
+    current = modes.get("currentModeId")
+    current_id = current if isinstance(current, str) else ""
+    ids: list[str] = []
+    advertised = modes.get("availableModes")
+    if isinstance(advertised, list):
+        for m in advertised:
+            if not isinstance(m, dict):
+                continue
+            mode_id = m.get("id") or m.get("modeId") or m.get("value")
+            if mode_id:
+                ids.append(str(mode_id))
+    return ids, current_id
+
+
 def set_model_params(session_id: str, model_id: str) -> dict[str, Any]:
     """Params for ``session/set_model`` (override the model on a session)."""
     return {"sessionId": session_id, "modelId": model_id}

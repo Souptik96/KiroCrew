@@ -27,6 +27,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.acp._dispatch import (
     build_session_new_params,
+    parse_session_modes,
     set_mode_params,
 )
 from kiro_crew.acp.client import (
@@ -524,6 +525,19 @@ class AcpRuntime:
             raise AcpRuntimeError(str(exc)) from exc
         if not kiro_bin:
             raise AcpRuntimeError(f"{KIRO_CLI_BIN} not found in PATH")
+
+        # Self-heal (B): kiro-cli discovers its selectable modes at startup from
+        # ~/.kiro/agents/*.json, so the managed default agent file must exist
+        # BEFORE this --agent spawn or set_mode later fails with
+        # "Mode '<agent>' not found". Regenerate it if missing (best-effort, off
+        # the loop). Non-managed agents can't be materialized here — the
+        # create_session guard degrades those gracefully instead.
+        try:
+            from kiro_crew.agent import ensure_agent_materialized
+
+            await asyncio.to_thread(ensure_agent_materialized, self._agent)
+        except Exception:
+            logger.warning("pre-spawn agent materialization failed", exc_info=True)
 
         argv: list[str] = [kiro_bin, KIRO_CLI_SUBCMD, "--agent", self._agent]
         if self._model:
@@ -1171,6 +1185,22 @@ class AcpRuntime:
             self._pending_init_notifications.clear()
         return matched
 
+    @staticmethod
+    def _mode_available(agent: str, resp: dict[str, Any]) -> bool:
+        """Whether ``set_mode`` should be attempted for ``agent`` given a
+        ``session/new``|``session/load`` response.
+
+        True when the backend advertised no ``modes`` at all (older kiro-cli /
+        offline fake backend — attempt for backward compatibility) OR the agent
+        is in the advertised ``availableModes``. False only when modes WERE
+        advertised and the agent is absent — the one case that would otherwise
+        fault with ``-32603 "Mode '<agent>' not found"``.
+        """
+        ids, _current = parse_session_modes(resp)
+        if not ids:
+            return True
+        return agent in ids
+
     async def create_session(
         self,
         cwd: str | Path | None = None,
@@ -1227,7 +1257,16 @@ class AcpRuntime:
         # plain local unregister would leak it in the shared process. terminate_
         # session also unregisters the queue. Mirrors the same cleanup in
         # load_session().
-        if agent:
+        #
+        # Guard (A): only activate the mode when the backend either advertised it
+        # in the session/new `modes` list or advertised no modes at all (older
+        # kiro-cli / fake backend → attempt for backward compatibility). A
+        # requested agent that IS advertised-but-absent means its ~/.kiro/agents/
+        # <agent>.json never loaded (pre-spawn self-heal couldn't cover it, e.g.
+        # an app/custom agent). Skipping set_mode leaves the session on kiro-cli's
+        # own currentModeId — a working default — instead of crashing every turn
+        # with "Mode '<agent>' not found".
+        if agent and self._mode_available(agent, resp):
             try:
                 await self._send_and_await(
                     METHOD_SET_MODE,
@@ -1236,6 +1275,14 @@ class AcpRuntime:
             except Exception:
                 await self.terminate_session(session_id)
                 raise
+        elif agent:
+            _ids, _current = parse_session_modes(resp)
+            logger.warning(
+                "Agent %r not in advertised modes %s for session %s — skipping "
+                "set_mode; staying on backend default mode %r. Run "
+                "`kirocrew setup --agent-only` if this agent should exist.",
+                agent, _ids, session_id, _current,
+            )
 
         # Drain MCP-server-init / oauth / config notifications before the first
         # prompt so they don't race into the first turn (parity with
@@ -1314,7 +1361,7 @@ class AcpRuntime:
         # succeeded so kiro-cli holds it; a plain local unregister would leak it
         # in the shared process (and leave the reader routing late transcript-
         # replay frames to an abandoned queue). terminate_session unregisters too.
-        if agent:
+        if agent and self._mode_available(agent, resp):
             try:
                 await self._send_and_await(
                     METHOD_SET_MODE,
@@ -1323,6 +1370,17 @@ class AcpRuntime:
             except Exception:
                 await self.terminate_session(resume_sid)
                 raise
+        elif agent:
+            # Guard (A) — see create_session. A resumed session always echoes a
+            # `modes` list (checked above), so an absent agent here means its
+            # config file isn't loaded; stay on the backend default rather than
+            # faulting the resume with "Mode '<agent>' not found".
+            _ids, _current = parse_session_modes(resp)
+            logger.warning(
+                "Agent %r not in advertised modes %s for resumed session %s — "
+                "skipping set_mode; staying on backend default mode %r.",
+                agent, _ids, resume_sid, _current,
+            )
 
         # Drain MCP-init / oauth / config notifications before the first prompt
         # (parity with AcpClient). Transcript-replay frames were already dropped
